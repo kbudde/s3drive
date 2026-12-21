@@ -10,21 +10,16 @@ Updated: 2026-12-21
 - [x] S3 core: SigV4 verification, bucket lifecycle, object PUT/GET/HEAD/DELETE, range GET, list v1/v2, copy, batch delete, multipart upload, aws-chunked decoding.
 - [x] 46 unit/integration tests with an in-memory Drive backend (TDD for the S3 layer).
 - [x] Real-client tests against the fake-backed endpoint: full boto3 suite and rclone multipart upload round-trip.
-- [x] Live Proton test for bucket operations (boto3: create/head/list/delete through the S3 API) - the root folder `s3/` was created on the Drive.
-- [x] Helm chart, Dockerfile, CI and release workflows (container + chart to GHCR).
-- [x] Local checks pass: `mise run check` (Biome, `tsc --noEmit`, 46 tests), `helm lint`, `kubeconform`, `actionlint`, `hadolint`.
-- [ ] Container build: blocked locally (Docker Hub is not allowed); the CI workflow builds it on GitHub.
-- [ ] Live Drive upload/download smoke test: blocked on network approval for the block storage host.
-- [ ] End-to-end test with s3fs and Longhorn (boto3 and rclone already pass against the fake backend).
+- [x] Live Proton backend smoke test: upload, download, range download, new revision, copy, trash.
+- [x] Live end-to-end S3 test through the gateway against Proton Drive (boto3): create bucket, put/get/head, range, list, copy, 11 MiB multipart upload, delete objects, delete bucket.
+- [x] Helm chart, Dockerfile, CI and release workflows (container + chart to GHCR); `helm lint`, `kubeconform`, `actionlint`, `hadolint` pass.
+- [x] `mise run check` passes locally (Biome, `tsc --noEmit`, 46 tests) and `mise.lock` is committed.
+- [ ] Container build: blocked locally (Docker Hub CDN is not reachable); the CI workflow builds it on GitHub.
+- [ ] End-to-end test with s3fs and Longhorn (boto3 and rclone already pass).
 
 ## Blockers
 
-1. **Storage host not allowed.** Uploads go to `fra-storage.proton.me` (block storage), which the sandbox still blocks (`403 Approval required`). `drive-api.proton.me` and `account.proton.me` are already allowed.
-   - Fix: approve the host in the sandbox policy, e.g. `sbx policy allow network --sandbox workspace fra-storage.proton.me`.
-   - Then rerun: `S3DRIVE_ROOT=s3drive-smoke/ bun src/dev/smoke-backend.ts`.
-   - Storage hosts are region-specific; `*.proton.me` may be needed if the account moves.
-2. **Docker Hub not allowed.** `docker build` fails resolving `oven/bun:1.5.0` / `docker/dockerfile`. The release workflow builds on GitHub Actions instead.
-3. **mise.lock cannot be generated here.** `mise lock` needs helm checksums from `get.helm.sh`, which is blocked. Run `mise lock` in an unrestricted environment and commit the result.
+1. **Docker Hub CDN not reachable.** `docker build` fails downloading `docker/dockerfile` / `oven/bun` blobs from `production.cloudfront.docker.com` (403). The release workflow builds on GitHub Actions, where this works. To build locally, allow `production.cloudfront.docker.com` and `auth.docker.io` / `registry-1.docker.io`.
 
 ## Open questions / decisions
 
@@ -53,6 +48,6 @@ Updated: 2026-12-21
 ## Known limitations
 
 - No S3 versioning, ACLs, bucket policies, lifecycle, notifications, Object Lock, SSE or website hosting.
-- `ListObjects` returns keys sorted in memory; no URL-encoded listing (`encoding-type=url` is echoed but not applied).
+- `ListObjects` returns keys sorted in memory; URL-encoded listing (`encoding-type=url`) is echoed but not applied.
 - Zero-byte directory markers are synthesized from real Proton folders in flat listings.
 - Single replica only: two pods must not share a session file or cache.

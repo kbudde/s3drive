@@ -7,8 +7,10 @@ configurable Drive root (default `s3/`). Every S3 bucket is a folder below that
 root, so two deployments with different roots are isolated from each other.
 
 > [!WARNING]
-> Early development. The service is not yet usable for real S3 traffic; the
-> routing surface is tracked in the [wayfinder map](.wayfinder/map-s3drive.md).
+> Early development. Core S3 operations (bucket lifecycle, object CRUD, range
+> reads, listing, copy and multipart upload) are implemented and tested against
+> Proton Drive. Advanced S3 features are not supported; the remaining work is
+> tracked in the [wayfinder map](.wayfinder/map-s3drive.md) and [wip.md](wip.md).
 
 ## Design
 

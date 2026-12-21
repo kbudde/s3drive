@@ -53,3 +53,7 @@ UV_CACHE_DIR=/tmp/opencode/uv-cache uv run --with boto3 python test/clients/prot
 
 Covers bucket create/head/list/delete against the real Drive. Object upload
 additionally needs the Proton block storage host to be reachable.
+
+`proton_object_test.py` goes further: it exercises the whole gateway against
+the real Drive (put/get/head, range, list, copy, an 11 MiB multipart upload and
+deletes) and requires the Proton block storage host to be reachable.
