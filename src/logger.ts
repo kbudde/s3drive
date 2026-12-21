@@ -1,3 +1,5 @@
+import type { Logger as DriveLogger, MetricEvent, Telemetry } from '@protontech/drive-sdk';
+
 import type { LogLevel } from './config';
 import type { Logger } from './vendor/proton-account';
 
@@ -37,5 +39,30 @@ export class ConsoleLogger implements Logger {
     const line = `[${this.name}] ${level.toUpperCase()} ${message}`;
     const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
     write(line, ...args);
+  }
+}
+
+/**
+ * Routes the Drive SDK telemetry into our logger.
+ *
+ * The SDK logs routine work (every API request, every folder iteration) at
+ * INFO, which floods the log during listings. INFO is therefore mapped to
+ * DEBUG: warnings and errors stay visible at the default level, and
+ * S3DRIVE_LOG_LEVEL=debug shows everything.
+ */
+export class DriveTelemetry implements Telemetry<MetricEvent> {
+  constructor(private readonly logger: Logger) {}
+
+  getLogger(name: string): DriveLogger {
+    return {
+      debug: (message) => this.logger.debug(`[${name}] ${message}`),
+      info: (message) => this.logger.debug(`[${name}] ${message}`),
+      warn: (message) => this.logger.warn(`[${name}] ${message}`),
+      error: (message, error) => this.logger.error(`[${name}] ${message}`, error),
+    };
+  }
+
+  recordMetric(event: MetricEvent): void {
+    this.logger.debug(`[metric] ${event.eventName}`);
   }
 }

@@ -6,7 +6,7 @@ import { MemoryCache, OpenPGPCryptoWithCryptoProxy, ProtonDriveClient } from '@p
 import { initAccountContext } from '../auth/account';
 import type { FileSessionCredentials } from '../auth/session';
 import type { AppConfig } from '../config';
-import type { ConsoleLogger } from '../logger';
+import { type ConsoleLogger, DriveTelemetry } from '../logger';
 import { DriveAccountAdapter } from './account';
 import { SQLiteCache } from './cache';
 import { MemoryEventIdProvider } from './events';
@@ -33,6 +33,7 @@ export async function createDriveContext(
     httpClient: new DriveHTTPClient(account.apiClient, logger),
     entitiesCache,
     cryptoCache: new MemoryCache<CachedCryptoMaterial>(),
+    telemetry: new DriveTelemetry(logger),
     account: new DriveAccountAdapter(account.addresses),
     openPGPCryptoModule: new OpenPGPCryptoWithCryptoProxy(CryptoProxy),
     srpModule: account.srp,
