@@ -42,3 +42,7 @@ run = "helm lint helm/s3drive"
 [tasks."helm:template"]
 description = "Render the Helm chart"
 run = "helm template s3drive helm/s3drive"
+
+[tasks.renovate]
+description = "Run Renovate locally and apply its proposed updates (--dry-run to list)"
+run = "python3 scripts/renovate-apply.py ${@}"
