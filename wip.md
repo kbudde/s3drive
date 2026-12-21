@@ -14,12 +14,12 @@ Updated: 2026-12-21
 - [x] Live end-to-end S3 test through the gateway against Proton Drive (boto3): create bucket, put/get/head, range, list, copy, 11 MiB multipart upload, delete objects, delete bucket.
 - [x] Helm chart, Dockerfile, CI and release workflows (container + chart to GHCR); `helm lint`, `kubeconform`, `actionlint`, `hadolint` pass.
 - [x] `mise run check` passes locally (Biome, `tsc --noEmit`, 46 tests) and `mise.lock` is committed.
-- [ ] Container build: blocked locally (Docker Hub CDN is not reachable); the CI workflow builds it on GitHub.
+- [x] Container image and Helm chart released by GitHub Actions (`v0.1.0`): multi-arch image at `ghcr.io/kbudde/s3drive:0.1.0`, chart at `oci://ghcr.io/kbudde/charts/s3drive:0.1.0`. A local `docker build` is still blocked by the Docker Hub CDN.
 - [ ] End-to-end test with s3fs and Longhorn (boto3 and rclone already pass).
 
 ## Blockers
 
-1. **Docker Hub CDN not reachable.** `docker build` fails downloading `docker/dockerfile` / `oven/bun` blobs from `production.cloudfront.docker.com` (403). The release workflow builds on GitHub Actions, where this works. To build locally, allow `production.cloudfront.docker.com` and `auth.docker.io` / `registry-1.docker.io`.
+1. **Docker Hub CDN not reachable (local builds only).** `docker build` fails downloading `docker/dockerfile` / `oven/bun` blobs from `production.cloudfront.docker.com` (403). The release workflow builds on GitHub Actions, where this works. To build locally, allow `production.cloudfront.docker.com` and `auth.docker.io` / `registry-1.docker.io`.
 
 ## Open questions / decisions
 
