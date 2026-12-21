@@ -73,4 +73,23 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
             --username "${{ github.actor }}" \
             --password-stdin
-          helm push dist/s3drive-*.tgz oci://ghcr.io/${{ github.repository_owner }}/charts
+          version="${GITHUB_REF_NAME#v}"
+          repository="oci://ghcr.io/${{ github.repository_owner }}/charts/s3drive"
+          if helm show chart "$repository" --version "$version" >/dev/null 2>&1; then
+            echo "Helm chart $version is already published"
+            exit 0
+          fi
+          # GHCR occasionally reports the freshly pushed manifest as missing
+          # when tagging it, so retry a few times.
+          for attempt in 1 2 3 4; do
+            if helm push dist/s3drive-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"; then
+              exit 0
+            fi
+            if helm show chart "$repository" --version "$version" >/dev/null 2>&1; then
+              echo "Helm chart $version is already published"
+              exit 0
+            fi
+            echo "helm push failed (attempt $attempt), retrying..."
+            sleep 10
+          done
+          exit 1
