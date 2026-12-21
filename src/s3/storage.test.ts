@@ -98,6 +98,111 @@ describe('S3Storage objects', () => {
     expect(secondPage.objects[0]?.key).toBe('dir/b.txt');
   });
 
+  test('lists a prefix without visiting unrelated folders', async () => {
+    await storage.createBucket('alpha');
+    await storage.putObject('alpha', 'wanted/a.txt', source('a'), {});
+    await storage.putObject('alpha', 'wanted/sub/b.txt', source('b'), {});
+    for (let i = 0; i < 5; i += 1) {
+      await storage.putObject('alpha', `unrelated/${i}/file.txt`, source('x'), {});
+    }
+
+    const bucket = await storage.headBucket('alpha');
+    const wanted = await backend.getChild(bucket.uid, 'wanted');
+    const sub = await backend.getChild(wanted?.uid ?? '', 'sub');
+    backend.listChildrenCalls.length = 0;
+
+    const result = await storage.listObjects('alpha', { prefix: 'wanted/' });
+    expect(result.objects.map((item) => item.key)).toEqual(['wanted/a.txt', 'wanted/sub/', 'wanted/sub/b.txt']);
+    for (const uid of backend.listChildrenCalls) {
+      expect(['root', bucket.uid, wanted?.uid, sub?.uid]).toContain(uid);
+    }
+  });
+
+  test('delimiter listings only read one folder level', async () => {
+    await storage.createBucket('alpha');
+    await storage.putObject('alpha', 'wanted/a.txt', source('a'), {});
+    await storage.putObject('alpha', 'wanted/sub/b.txt', source('b'), {});
+
+    const bucket = await storage.headBucket('alpha');
+    const wanted = await backend.getChild(bucket.uid, 'wanted');
+    const sub = await backend.getChild(wanted?.uid ?? '', 'sub');
+    backend.listChildrenCalls.length = 0;
+
+    const result = await storage.listObjects('alpha', { prefix: 'wanted/', delimiter: '/' });
+    expect(result.objects.map((item) => item.key)).toEqual(['wanted/a.txt']);
+    expect(result.commonPrefixes).toEqual(['wanted/sub/']);
+    expect(backend.listChildrenCalls).not.toContain(sub?.uid);
+  });
+
+  test('handles partial prefixes with a delimiter', async () => {
+    await storage.createBucket('alpha');
+    await storage.putObject('alpha', 'dir/sub/x.txt', source('x'), {});
+    await storage.putObject('alpha', 'dir/summary.txt', source('s'), {});
+
+    const result = await storage.listObjects('alpha', { prefix: 'dir/su', delimiter: '/' });
+    expect(result.commonPrefixes).toEqual(['dir/sub/']);
+    expect(result.objects.map((item) => item.key)).toEqual(['dir/summary.txt']);
+  });
+
+  test('pages through delimiter listings without repeating a common prefix', async () => {
+    await storage.createBucket('alpha');
+    await storage.putObject('alpha', 'dir/a.txt', source('a'), {});
+    await storage.putObject('alpha', 'top.txt', source('t'), {});
+
+    const first = await storage.listObjects('alpha', { delimiter: '/', maxKeys: 1 });
+    expect(first.commonPrefixes).toEqual(['dir/']);
+    expect(first.isTruncated).toBe(true);
+
+    const second = await storage.listObjects('alpha', {
+      delimiter: '/',
+      maxKeys: 1,
+      continuationToken: first.nextToken,
+    });
+    expect(second.commonPrefixes).toEqual([]);
+    expect(second.objects.map((item) => item.key)).toEqual(['top.txt']);
+  });
+
+  test('pages through a full listing without duplicates or gaps', async () => {
+    await storage.createBucket('alpha');
+    const keys = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt'];
+    for (const key of keys) {
+      await storage.putObject('alpha', key, source(key), {});
+    }
+
+    const collected: string[] = [];
+    let token: string | undefined;
+    do {
+      const page = await storage.listObjects('alpha', {
+        maxKeys: 2,
+        ...(token ? { continuationToken: token } : {}),
+      });
+      collected.push(...page.objects.map((item) => item.key));
+      token = page.nextToken;
+    } while (token);
+
+    expect(collected).toEqual(keys);
+  });
+
+  test('supports non-slash delimiters', async () => {
+    await storage.createBucket('alpha');
+    for (const key of ['a-1.txt', 'a-2.txt', 'b.txt']) {
+      await storage.putObject('alpha', key, source('x'), {});
+    }
+
+    const result = await storage.listObjects('alpha', { delimiter: '-' });
+    expect(result.commonPrefixes).toEqual(['a-']);
+    expect(result.objects.map((item) => item.key)).toEqual(['b.txt']);
+  });
+
+  test('returns nothing for a prefix below a missing folder', async () => {
+    await storage.createBucket('alpha');
+    await storage.putObject('alpha', 'existing/file.txt', source('x'), {});
+
+    const result = await storage.listObjects('alpha', { prefix: 'missing/deep/' });
+    expect(result.objects).toEqual([]);
+    expect(result.commonPrefixes).toEqual([]);
+  });
+
   test('copies objects and deletes them', async () => {
     await storage.createBucket('alpha');
     await storage.putObject('alpha', 'source.txt', source('copy me'), { etag: 'abc' });

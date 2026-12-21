@@ -15,6 +15,8 @@ type FakeNode = {
  * In-memory DriveBackend used by unit and integration tests.
  */
 export class FakeDriveBackend implements DriveBackend {
+  /** Parent UIDs read through listChildren, useful to assert traversal scope. */
+  readonly listChildrenCalls: string[] = [];
   private readonly nodes = new Map<string, FakeNode>();
   private counter = 0;
   private readonly rootUid = 'root';
@@ -61,6 +63,7 @@ export class FakeDriveBackend implements DriveBackend {
   }
 
   async *listChildren(parentUid: string): AsyncIterable<DriveEntry> {
+    this.listChildrenCalls.push(parentUid);
     for (const node of this.nodes.values()) {
       if (node.parentUid === parentUid) {
         yield toEntry(node);

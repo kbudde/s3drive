@@ -88,49 +88,56 @@ export class S3Storage {
       ? decodeContinuationToken(options.continuationToken)
       : (options.marker ?? '');
 
-    const entries: KeyedEntry[] = [];
-    for await (const item of this.walk(bucket, '')) {
+    if (maxKeys === 0) {
+      return toListResult([], maxKeys);
+    }
+
+    // Resolve the prefix once so listings only visit the matching subtree
+    // instead of walking the whole bucket.
+    const start = await this.resolveListStart(bucket, prefix);
+    if (!start) {
+      return toListResult([], maxKeys);
+    }
+
+    if (delimiter === '/') {
+      return this.listLevel(start.folder, start.keyPrefix, prefix, maxKeys, startAfter);
+    }
+
+    const entries: { key: string; entry?: DriveEntry }[] = [];
+    const seen = new Set<string>();
+    // With a delimiter the marker applies to the aggregated keys, so the walk
+    // cannot prune on it; with no delimiter it can.
+    const walkMarker = delimiter ? '' : startAfter;
+    const filter = prefix.startsWith(start.keyPrefix) ? prefix.slice(start.keyPrefix.length) : '';
+
+    for await (const item of this.walk(start.folder, start.keyPrefix, filter, walkMarker)) {
       if (!item.key.startsWith(prefix)) {
         continue;
       }
-      // Listing inside "dir/" must not include the "dir/" folder marker itself.
-      if (prefix !== '' && item.key === prefix && item.entry.type === 'folder') {
-        continue;
-      }
-      entries.push(item);
-    }
-    entries.sort(byKey);
-
-    const aggregated: { key: string; entry?: DriveEntry }[] = [];
-    const seenPrefixes = new Set<string>();
-    for (const item of entries) {
+      let key = item.key;
+      let entry: DriveEntry | undefined = item.entry;
       if (delimiter) {
         const rest = item.key.slice(prefix.length);
         const index = rest.indexOf(delimiter);
         if (index !== -1) {
-          const commonPrefix = prefix + rest.slice(0, index + delimiter.length);
-          if (!seenPrefixes.has(commonPrefix)) {
-            seenPrefixes.add(commonPrefix);
-            aggregated.push({ key: commonPrefix });
-          }
-          continue;
+          key = prefix + rest.slice(0, index + delimiter.length);
+          entry = undefined;
         }
       }
-      aggregated.push({ key: item.key, entry: item.entry });
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      if (key <= startAfter) {
+        continue;
+      }
+      entries.push(entry ? { key, entry } : { key });
+      if (entries.length > maxKeys) {
+        break;
+      }
     }
-    aggregated.sort(byKey);
 
-    const remaining = startAfter ? aggregated.filter((item) => item.key > startAfter) : aggregated;
-    const page = remaining.slice(0, maxKeys);
-    const isTruncated = remaining.length > maxKeys;
-    const last = page.at(-1);
-
-    return {
-      objects: page.flatMap((item) => (item.entry ? [{ key: item.key, entry: item.entry }] : [])),
-      commonPrefixes: page.filter((item) => !item.entry).map((item) => item.key),
-      isTruncated,
-      ...(isTruncated && last ? { nextToken: encodeContinuationToken(last.key), nextKey: last.key } : {}),
-    };
+    return toListResult(entries, maxKeys);
   }
 
   async findObject(bucketName: string, key: string): Promise<DriveEntry | undefined> {
@@ -217,16 +224,103 @@ export class S3Storage {
     await this.backend.trash(entry.uid);
   }
 
-  private async *walk(parent: DriveEntry, keyPrefix: string): AsyncIterable<KeyedEntry> {
-    for await (const child of this.backend.listChildren(parent.uid)) {
-      const key = `${keyPrefix}${child.name}`;
-      if (child.type === 'folder') {
-        yield { key: `${key}/`, entry: child };
-        yield* this.walk(child, `${key}/`);
-      } else {
+  /**
+   * Walks the subtree below `folder` in lexicographic key order.
+   *
+   * `filter` is the part of the requested prefix that is not covered by
+   * `keyPrefix` yet; it prunes folders that cannot match. `marker` prunes
+   * everything that is not after the given key (S3 marker semantics).
+   */
+  private async *walk(
+    folder: DriveEntry,
+    keyPrefix: string,
+    filter: string,
+    marker: string,
+  ): AsyncIterable<KeyedEntry> {
+    const children: DriveEntry[] = [];
+    for await (const child of this.backend.listChildren(folder.uid)) {
+      children.push(child);
+    }
+    // Sort by the emitted key: a folder "a" is "a/" and sorts after "a.txt".
+    children.sort((a, b) => byKey({ key: entryKey('', a) }, { key: entryKey('', b) }));
+
+    for (const child of children) {
+      const isFolder = child.type === 'folder';
+      const base = `${keyPrefix}${child.name}`;
+      const key = isFolder ? `${base}/` : base;
+      const relative = isFolder ? `${child.name}/` : child.name;
+
+      let childFilter = filter;
+      if (filter !== '') {
+        if (relative.startsWith(filter)) {
+          childFilter = '';
+        } else if (isFolder && filter.startsWith(relative)) {
+          childFilter = filter.slice(relative.length);
+        } else {
+          continue;
+        }
+      }
+
+      let childMarker = marker;
+      if (marker !== '') {
+        if (key > marker) {
+          // Everything below this key is after the marker as well.
+          childMarker = '';
+        } else if (!isFolder || !marker.startsWith(key)) {
+          continue;
+        }
+      }
+
+      if (isFolder) {
+        if (key > marker) {
+          yield { key, entry: child };
+        }
+        yield* this.walk(child, `${base}/`, childFilter, childMarker);
+      } else if (key > marker) {
         yield { key, entry: child };
       }
     }
+  }
+
+  /** Lists one folder level; used when the delimiter is "/". */
+  private async listLevel(
+    folder: DriveEntry,
+    keyPrefix: string,
+    prefix: string,
+    maxKeys: number,
+    startAfter: string,
+  ): Promise<ListResult> {
+    const items: { key: string; entry?: DriveEntry }[] = [];
+    for await (const child of this.backend.listChildren(folder.uid)) {
+      const key = entryKey(keyPrefix, child);
+      if (!key.startsWith(prefix)) {
+        continue;
+      }
+      items.push(child.type === 'folder' ? { key } : { key, entry: child });
+    }
+    items.sort(byKey);
+    const remaining = startAfter ? items.filter((item) => item.key > startAfter) : items;
+    return toListResult(remaining, maxKeys);
+  }
+
+  /** Resolves the deepest existing folder that contains the prefix. */
+  private async resolveListStart(
+    bucket: DriveEntry,
+    prefix: string,
+  ): Promise<{ folder: DriveEntry; keyPrefix: string } | undefined> {
+    const segments = prefix.split('/').filter(Boolean);
+    const folderSegments = prefix.endsWith('/') ? segments : segments.slice(0, -1);
+
+    let folder = bucket;
+    for (const segment of folderSegments) {
+      const child = await this.backend.getChild(folder.uid, segment);
+      if (child?.type !== 'folder') {
+        return undefined;
+      }
+      folder = child;
+    }
+
+    return { folder, keyPrefix: folderSegments.length > 0 ? `${folderSegments.join('/')}/` : '' };
   }
 
   private async ensureFolderPath(bucket: DriveEntry, key: string): Promise<DriveEntry> {
@@ -290,6 +384,23 @@ export class S3Storage {
 
 function byKey(a: { key: string }, b: { key: string }): number {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+function entryKey(keyPrefix: string, entry: DriveEntry): string {
+  return `${keyPrefix}${entry.name}${entry.type === 'folder' ? '/' : ''}`;
+}
+
+function toListResult(items: { key: string; entry?: DriveEntry }[], maxKeys: number): ListResult {
+  const page = items.slice(0, maxKeys);
+  const isTruncated = items.length > maxKeys;
+  const last = page.at(-1);
+
+  return {
+    objects: page.flatMap((item) => (item.entry ? [{ key: item.key, entry: item.entry }] : [])),
+    commonPrefixes: page.filter((item) => !item.entry).map((item) => item.key),
+    isTruncated,
+    ...(isTruncated && last ? { nextToken: encodeContinuationToken(last.key), nextKey: last.key } : {}),
+  };
 }
 
 function normalizeMaxKeys(value: number | undefined): number {
