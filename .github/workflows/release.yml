@@ -20,7 +20,7 @@ jobs:
       - uses: jdx/mise-action@v5
 
       - name: Generate release notes
-        run: git-cliff --tag "$GITHUB_REF_NAME" --latest --output RELEASE_NOTES.md
+        run: git-cliff --offline --tag "$GITHUB_REF_NAME" --latest --output RELEASE_NOTES.md
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3

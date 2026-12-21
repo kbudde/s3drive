@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "check": "bun run lint && bun run typecheck && bun run test",
-    "changelog": "git-cliff --unreleased --prepend CHANGELOG.md"
+    "changelog": "git-cliff --offline --unreleased --prepend CHANGELOG.md"
   },
   "dependencies": {
     "@protontech/crypto": "2.2.0",

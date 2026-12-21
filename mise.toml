@@ -33,7 +33,7 @@ depends = ["lint", "typecheck", "test"]
 
 [tasks.changelog]
 description = "Regenerate the changelog from conventional commits"
-run = "git-cliff --prepend CHANGELOG.md"
+run = "git-cliff --offline --prepend CHANGELOG.md"
 
 [tasks."helm:lint"]
 description = "Lint the Helm chart"
