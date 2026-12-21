@@ -3,6 +3,7 @@ import path from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
 
 import type { DriveBackend } from '../drive/backend';
+import type { Metrics } from '../metrics';
 import { S3Error } from './errors';
 import { applyObjectHeaders, etagOf, metadataFromHeaders } from './metadata';
 import { MultipartStore } from './multipart';
@@ -31,6 +32,7 @@ export type S3ServiceOptions = {
   region?: string;
   ownerId?: string;
   now?: () => Date;
+  metrics?: Metrics;
 };
 
 type Target = {
@@ -65,6 +67,7 @@ export class S3Service {
   private readonly region: string;
   private readonly ownerId: string;
   private readonly now: () => Date;
+  private readonly metrics?: Metrics;
 
   constructor(options: S3ServiceOptions) {
     this.backend = options.backend;
@@ -75,6 +78,7 @@ export class S3Service {
     this.region = options.region ?? 'us-east-1';
     this.ownerId = options.ownerId ?? 's3drive';
     this.now = options.now ?? (() => new Date());
+    this.metrics = options.metrics;
   }
 
   async init(): Promise<void> {
@@ -91,7 +95,7 @@ export class S3Service {
 
       try {
         this.authenticate(request, staged);
-        return await this.route(context);
+        return await this.observe(context);
       } finally {
         if (staged) {
           await removeStagedBody(staged);
@@ -131,6 +135,24 @@ export class S3Service {
     const streaming = contentSha.startsWith('STREAMING-');
     const awsChunked = streaming || (request.headers.get('content-encoding') ?? '').includes('aws-chunked');
     return stageBody(request.body, this.stagingDir, { awsChunked });
+  }
+
+  /** Runs the routed operation and records its Prometheus observation. */
+  private async observe(context: Context): Promise<Response> {
+    const finish = this.metrics?.startS3Request(operationFor(context));
+    let status = 'error';
+    try {
+      const response = await this.route(context);
+      status = String(response.status);
+      return response;
+    } catch (error) {
+      if (error instanceof S3Error) {
+        status = String(error.status);
+      }
+      throw error;
+    } finally {
+      finish?.(status);
+    }
   }
 
   private async route(context: Context): Promise<Response> {
@@ -607,4 +629,42 @@ function asArray<T>(value: T | T[] | undefined): T[] {
     return [];
   }
   return Array.isArray(value) ? value : [value];
+}
+
+/** Maps a request to the S3 operation name used as a metric label. */
+function operationFor({ request, url, target }: Context): string {
+  const method = request.method.toUpperCase();
+  const params = url.searchParams;
+
+  if (!target.bucket) {
+    return method === 'GET' ? 'ListBuckets' : 'Unknown';
+  }
+  if (!target.key) {
+    if (method === 'PUT') return 'CreateBucket';
+    if (method === 'HEAD') return 'HeadBucket';
+    if (method === 'DELETE') return 'DeleteBucket';
+    if (method === 'GET') {
+      if (params.has('location')) return 'GetBucketLocation';
+      return params.get('list-type') === '2' ? 'ListObjectsV2' : 'ListObjects';
+    }
+    if (method === 'POST' && params.has('delete')) return 'DeleteObjects';
+    return 'Unknown';
+  }
+  if (method === 'PUT') {
+    if (request.headers.has('x-amz-copy-source')) return 'CopyObject';
+    if (params.has('partNumber') && params.has('uploadId')) return 'UploadPart';
+    return 'PutObject';
+  }
+  if (method === 'GET') {
+    return params.has('uploadId') ? 'ListParts' : 'GetObject';
+  }
+  if (method === 'HEAD') return 'HeadObject';
+  if (method === 'DELETE') {
+    return params.has('uploadId') ? 'AbortMultipartUpload' : 'DeleteObject';
+  }
+  if (method === 'POST') {
+    if (params.has('uploads')) return 'CreateMultipartUpload';
+    if (params.has('uploadId')) return 'CompleteMultipartUpload';
+  }
+  return 'Unknown';
 }

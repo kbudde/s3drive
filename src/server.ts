@@ -3,11 +3,13 @@ import { loadConfig } from './config';
 import { ProtonDriveBackend } from './drive/backend';
 import { createDriveContext } from './drive/client';
 import { ConsoleLogger } from './logger';
+import { Metrics } from './metrics';
 import { S3Service } from './s3/service';
 import { errorXml } from './s3/xml';
 
 const config = loadConfig();
 const logger = new ConsoleLogger(config.logLevel);
+const metrics = new Metrics();
 
 if (!config.accessKey || !config.secretKey) {
   throw new Error('S3DRIVE_ACCESS_KEY and S3DRIVE_SECRET_KEY are required');
@@ -39,7 +41,7 @@ class AppState {
 
   private async createService(): Promise<S3Service> {
     logger.info(`Initializing Proton Drive backend (root: ${config.root || '/'})`);
-    const drive = await createDriveContext(config, credentials, logger);
+    const drive = await createDriveContext(config, credentials, logger, metrics);
     const backend = new ProtonDriveBackend(drive.client, config);
     const service = new S3Service({
       backend,
@@ -47,6 +49,7 @@ class AppState {
       stagingDir: `${config.cacheDir}/staging`,
       deleteMode: 'trash',
       region: 'us-east-1',
+      metrics,
     });
     await service.init();
     logger.info('Proton Drive backend is ready');
@@ -66,6 +69,13 @@ const server = Bun.serve({
       return new Response('ok\n', { headers: { 'content-type': 'text/plain' } });
     }
 
+    if (url.pathname === '/metrics') {
+      if (request.method !== 'GET') {
+        return new Response('method not allowed\n', { status: 405, headers: { allow: 'GET' } });
+      }
+      return new Response(await metrics.render(), { headers: { 'content-type': metrics.contentType } });
+    }
+
     if (url.pathname === '/readyz') {
       try {
         const service = await state.getService();
@@ -78,21 +88,29 @@ const server = Bun.serve({
       }
     }
 
+    const finishRequest = metrics.startHttpRequest(request.method);
+    let status = 'error';
     try {
       const service = await state.getService();
       if (!service) {
+        status = '503';
         return new Response(
           errorXml('ServiceUnavailable', 'No Proton session. Run: bun src/login.ts', url.pathname, crypto.randomUUID()),
           { status: 503, headers: { 'content-type': 'application/xml' } },
         );
       }
-      return await service.handle(request);
+      const response = await service.handle(request);
+      status = String(response.status);
+      return response;
     } catch (error) {
+      status = '500';
       logger.error(`Request failed: ${error instanceof Error ? error.message : String(error)}`);
       return new Response(errorXml('InternalError', 'The service is unavailable', url.pathname, crypto.randomUUID()), {
         status: 500,
         headers: { 'content-type': 'application/xml' },
       });
+    } finally {
+      finishRequest(status);
     }
   },
 });

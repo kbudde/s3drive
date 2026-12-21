@@ -71,6 +71,13 @@ Proton session exists. Create it once inside the pod:
 kubectl exec -it deploy/s3drive -- bun src/login.ts
 ```
 
+## Metrics
+
+`GET /metrics` exposes Prometheus metrics: HTTP requests and latency, S3
+operations by name, Proton Drive API calls and process/runtime metrics. The Helm
+chart can create a ServiceMonitor with `metrics.serviceMonitor.enabled=true`;
+see the [chart README](helm/s3drive/README.md) for the metric list.
+
 ## Development
 
 The project follows TDD: new behavior gets a failing test first.

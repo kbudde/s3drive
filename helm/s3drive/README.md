@@ -73,6 +73,42 @@ session.
 A lost PVC means you have to run the login again. `persistence.enabled: false`
 uses an `emptyDir`, so a pod restart would also lose the session.
 
+## Metrics
+
+The gateway exposes Prometheus metrics at `GET /metrics` on the HTTP port:
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `s3drive_http_requests_total` | counter | `method`, `status` | HTTP requests handled by the S3 endpoint |
+| `s3drive_http_request_duration_seconds` | histogram | `method` | HTTP request duration |
+| `s3drive_http_requests_in_flight` | gauge | - | Requests currently being handled |
+| `s3drive_s3_requests_total` | counter | `operation`, `status` | S3 operations (e.g. `PutObject`, `ListObjectsV2`) |
+| `s3drive_s3_request_duration_seconds` | histogram | `operation` | S3 operation duration |
+| `s3drive_drive_api_requests_total` | counter | `method`, `status` | Requests to the Proton Drive API |
+| `s3drive_drive_api_request_duration_seconds` | histogram | `method` | Proton Drive API request duration |
+
+Process and runtime metrics (`process_cpu_seconds_total`, `process_resident_memory_bytes`, ...)
+are included as well.
+
+With the Prometheus Operator, enable the bundled ServiceMonitor:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+```
+
+Without the operator, annotate the pod instead:
+
+```yaml
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: /metrics
+```
+
 ## Minimal install
 
 ```bash
@@ -96,3 +132,6 @@ Then run the Proton login step above.
 | `persistence.storageClass` | `""` | Default storage class when empty |
 | `service.type` | `ClusterIP` | Service type |
 | `ingress.enabled` | `false` | Optional Ingress |
+| `metrics.serviceMonitor.enabled` | `false` | Create a Prometheus Operator ServiceMonitor |
+| `metrics.serviceMonitor.interval` | `30s` | Scrape interval |
+| `metrics.serviceMonitor.labels` | `{}` | Extra ServiceMonitor labels |

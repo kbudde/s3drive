@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { FakeDriveBackend } from '../dev/fake-backend';
+import { Metrics } from '../metrics';
 import { S3Service } from './service';
 import {
   buildCanonicalRequest,
@@ -100,6 +101,26 @@ describe('S3Service buckets', () => {
     expect((await service.handle(signedRequest('PUT', '/demo'))).status).toBe(409);
     expect((await service.handle(signedRequest('DELETE', '/demo'))).status).toBe(204);
     expect((await service.handle(signedRequest('HEAD', '/demo'))).status).toBe(404);
+  });
+
+  test('records operation metrics', async () => {
+    const metrics = new Metrics({ defaultMetrics: false });
+    const instrumented = new S3Service({
+      backend: new FakeDriveBackend(),
+      credentials: CREDENTIALS,
+      stagingDir,
+      metrics,
+    });
+    await instrumented.init();
+
+    await instrumented.handle(signedRequest('PUT', '/demo'));
+    await instrumented.handle(signedRequest('GET', '/demo?list-type=2'));
+    await instrumented.handle(signedRequest('GET', '/demo/missing.txt'));
+
+    const text = await metrics.render();
+    expect(text).toContain('s3drive_s3_requests_total{operation="CreateBucket",status="200"');
+    expect(text).toContain('s3drive_s3_requests_total{operation="ListObjectsV2",status="200"');
+    expect(text).toContain('s3drive_s3_requests_total{operation="GetObject",status="404"');
   });
 
   test('validates bucket names', async () => {

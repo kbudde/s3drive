@@ -7,6 +7,7 @@ import { initAccountContext } from '../auth/account';
 import type { FileSessionCredentials } from '../auth/session';
 import type { AppConfig } from '../config';
 import { type ConsoleLogger, DriveTelemetry } from '../logger';
+import type { Metrics } from '../metrics';
 import { DriveAccountAdapter } from './account';
 import { SQLiteCache } from './cache';
 import { MemoryEventIdProvider } from './events';
@@ -22,6 +23,7 @@ export async function createDriveContext(
   config: AppConfig,
   credentials: FileSessionCredentials,
   logger: ConsoleLogger,
+  metrics?: Metrics,
 ) {
   const account = await initAccountContext(config, credentials, logger);
   const clientUid = await getOrCreateClientUid(config.cacheDir);
@@ -30,7 +32,7 @@ export async function createDriveContext(
 
   const client = new ProtonDriveClient({
     config: { baseUrl: config.proton.baseUrl, clientUid },
-    httpClient: new DriveHTTPClient(account.apiClient, logger),
+    httpClient: new DriveHTTPClient(account.apiClient, logger, metrics),
     entitiesCache,
     cryptoCache: new MemoryCache<CachedCryptoMaterial>(),
     telemetry: new DriveTelemetry(logger),

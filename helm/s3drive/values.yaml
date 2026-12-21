@@ -75,6 +75,17 @@ s3drive:
   accessKey: ""
   secretKey: ""
 
+metrics:
+  # The /metrics endpoint is always served on the HTTP port. This creates a
+  # Prometheus Operator ServiceMonitor for it when enabled.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    # Extra labels for the ServiceMonitor, e.g. to match your Prometheus rule
+    # selector: { release: kube-prometheus-stack }
+    labels: {}
+
 # Extra environment variables for the container.
 extraEnv: []
 
