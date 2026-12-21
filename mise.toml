@@ -46,3 +46,7 @@ run = "helm template s3drive helm/s3drive"
 [tasks.renovate]
 description = "Run Renovate locally and apply its proposed updates (--dry-run to list)"
 run = "python3 scripts/renovate-apply.py ${@}"
+
+[tasks.release]
+description = "Compute the next version with git-cliff, bump package.json/Chart.yaml, commit and tag (does not push)"
+run = "scripts/release.sh ${@}"
