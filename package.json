@@ -1,0 +1,33 @@
+{
+  "name": "s3drive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "S3-compatible gateway backed by Proton Drive",
+  "scripts": {
+    "login": "bun src/login.ts",
+    "serve": "bun src/server.ts",
+    "dev": "bun --watch src/server.ts",
+    "lint": "biome check .",
+    "fmt": "biome format --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run lint && bun run typecheck && bun run test",
+    "changelog": "git-cliff --unreleased --prepend CHANGELOG.md"
+  },
+  "dependencies": {
+    "@protontech/crypto": "2.2.0",
+    "@protontech/drive-sdk": "0.25.0",
+    "fast-xml-parser": "^5.12.1",
+    "ky": "^2.0.0"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^20.0.0",
+    "@commitlint/config-conventional": "^20.0.0",
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  },
+  "patchedDependencies": {
+    "@protontech/crypto@2.2.0": "patches/@protontech%2Fcrypto@2.2.0.patch"
+  }
+}

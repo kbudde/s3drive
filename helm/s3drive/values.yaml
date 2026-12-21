@@ -1,0 +1,103 @@
+# Default values for s3drive.
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/kbudde/s3drive
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  fsGroup: 1000
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: s3drive.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Persistent storage for the Proton session (refresh tokens rotate, so it must
+# be writable), the Drive entity cache and the crypto cache.
+persistence:
+  enabled: true
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 5Gi
+  mountPath: /data
+
+s3drive:
+  # Path inside the Proton Drive used as the service root. Buckets are folders
+  # below it. Two deployments pointing at different roots are isolated.
+  root: "s3/"
+  logLevel: info
+  appVersion: "external-drive-s3drive@0.1.0-alpha"
+  proton:
+    baseUrl: drive-api.proton.me
+    accountUrl: account.proton.me
+
+  # S3 credentials. Either point at an existing Secret with keys
+  # S3DRIVE_ACCESS_KEY and S3DRIVE_SECRET_KEY, or set the values below and the
+  # chart creates the Secret.
+  credentialsSecretName: ""
+  accessKey: ""
+  secretKey: ""
+
+# Extra environment variables for the container.
+extraEnv: []
+
+resources: {}
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 20
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

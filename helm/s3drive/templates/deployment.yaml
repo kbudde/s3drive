@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "s3drive.fullname" . }}
+  labels:
+    {{- include "s3drive.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "s3drive.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "s3drive.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "s3drive.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: s3drive
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          env:
+            - name: PORT
+              value: {{ .Values.service.port | quote }}
+            - name: S3DRIVE_ROOT
+              value: {{ .Values.s3drive.root | quote }}
+            - name: S3DRIVE_LOG_LEVEL
+              value: {{ .Values.s3drive.logLevel | quote }}
+            - name: S3DRIVE_APP_VERSION
+              value: {{ .Values.s3drive.appVersion | quote }}
+            - name: PROTON_DRIVE_BASE_URL
+              value: {{ .Values.s3drive.proton.baseUrl | quote }}
+            - name: PROTON_ACCOUNT_URL
+              value: {{ .Values.s3drive.proton.accountUrl | quote }}
+            - name: S3DRIVE_SESSION_PATH
+              value: {{ printf "%s/auth-session.json" .Values.persistence.mountPath | quote }}
+            - name: S3DRIVE_CACHE_DIR
+              value: {{ printf "%s/cache" .Values.persistence.mountPath | quote }}
+            {{- if or .Values.s3drive.credentialsSecretName .Values.s3drive.accessKey }}
+            - name: S3DRIVE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s3drive.credentialsSecretName" . }}
+                  key: S3DRIVE_ACCESS_KEY
+            - name: S3DRIVE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s3drive.credentialsSecretName" . }}
+                  key: S3DRIVE_SECRET_KEY
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.persistence.mountPath }}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "s3drive.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

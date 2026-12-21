@@ -1,0 +1,17 @@
+node_modules
+.s3drive
+.wayfinder
+.github
+helm
+dist
+*.tgz
+*.log
+.git
+.gitignore
+biome.json
+tsconfig.json
+commitlint.config.mjs
+cliff.toml
+mise.toml
+Dockerfile
+.dockerignore

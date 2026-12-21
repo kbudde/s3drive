@@ -1,0 +1,44 @@
+[tools]
+bun = "latest"
+biome = "latest"
+git-cliff = "latest"
+helm = "latest"
+hadolint = "latest"
+actionlint = "latest"
+kubeconform = "latest"
+
+[tasks.install]
+description = "Install project dependencies"
+run = "bun install"
+
+[tasks.fmt]
+description = "Format the codebase"
+run = "biome format --write ."
+
+[tasks.lint]
+description = "Lint the codebase"
+run = "biome check ."
+
+[tasks.typecheck]
+description = "Type-check with TypeScript"
+run = "bun run typecheck"
+
+[tasks.test]
+description = "Run unit tests"
+run = "bun test"
+
+[tasks.check]
+description = "Run all local checks"
+depends = ["lint", "typecheck", "test"]
+
+[tasks.changelog]
+description = "Regenerate the changelog from conventional commits"
+run = "git-cliff --prepend CHANGELOG.md"
+
+[tasks."helm:lint"]
+description = "Lint the Helm chart"
+run = "helm lint helm/s3drive"
+
+[tasks."helm:template"]
+description = "Render the Helm chart"
+run = "helm template s3drive helm/s3drive"

@@ -1,0 +1,6 @@
+node_modules/
+.s3drive/
+dist/
+*.tgz
+*.log
+.DS_Store

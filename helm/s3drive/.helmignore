@@ -1,0 +1,10 @@
+.DS_Store
+.git/
+.gitignore
+.hg/
+.hgignore
+.svn/
+.helmignore
+Chart.lock
+charts/*.tgz
+values.schema.json

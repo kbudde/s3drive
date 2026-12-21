@@ -1,0 +1,11 @@
+apiVersion: v2
+name: s3drive
+description: S3-compatible gateway backed by Proton Drive
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/kbudde/s3drive
+sources:
+  - https://github.com/kbudde/s3drive
+maintainers:
+  - name: kbudde
