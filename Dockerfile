@@ -13,6 +13,6 @@ ENV NODE_ENV=production
 COPY --from=install /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
-USER bun
+USER 1000:1000
 EXPOSE 8080
 ENTRYPOINT ["bun", "src/server.ts"]
