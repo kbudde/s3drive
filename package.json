@@ -22,10 +22,10 @@
     "ky": "^2.0.0"
   },
   "devDependencies": {
-    "@commitlint/cli": "^20.0.0",
-    "@commitlint/config-conventional": "^20.0.0",
+    "@commitlint/cli": "^21",
+    "@commitlint/config-conventional": "^21",
     "@types/bun": "latest",
-    "typescript": "^5.9.3"
+    "typescript": "^7"
   },
   "patchedDependencies": {
     "@protontech/crypto@2.2.0": "patches/@protontech%2Fcrypto@2.2.0.patch"
