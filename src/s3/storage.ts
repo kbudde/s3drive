@@ -32,6 +32,9 @@ const DEFAULT_MAX_KEYS = 1000;
 const MAX_MAX_KEYS = 1000;
 
 export class S3Storage {
+  /** Serializes writes per bucket/key so retries cannot create competing drafts. */
+  private readonly keyLocks = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly backend: DriveBackend,
     private readonly deleteMode: DeleteMode = 'trash',
@@ -156,21 +159,39 @@ export class S3Storage {
     metadata: S3Metadata,
     modificationTime?: Date,
   ): Promise<DriveEntry> {
-    const bucket = await this.requireBucket(bucketName);
+    return this.withKeyLock(`${bucketName}/${key}`, async () => {
+      const bucket = await this.requireBucket(bucketName);
 
-    if (key.endsWith('/')) {
-      const folder = await this.ensureFolderPath(bucket, key);
-      return folder;
-    }
+      if (key.endsWith('/')) {
+        return this.ensureFolderPath(bucket, key);
+      }
 
-    const { parent, name, entry } = await this.resolvePath(bucket, key, true);
-    if (entry?.type === 'folder') {
-      throw new S3Error('InvalidRequest', 409, `A folder already exists at key ${key}`);
+      const { parent, name, entry } = await this.resolvePath(bucket, key, true);
+      if (entry?.type === 'folder') {
+        throw new S3Error('InvalidRequest', 409, `A folder already exists at key ${key}`);
+      }
+      if (entry) {
+        return this.backend.uploadRevision(entry.uid, source, metadata, modificationTime);
+      }
+      return this.backend.uploadFile(parent.uid, name, source, metadata, modificationTime);
+    });
+  }
+
+  private async withKeyLock<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.keyLocks.get(key) ?? Promise.resolve();
+    const result = previous.then(action, action);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.keyLocks.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.keyLocks.get(key) === tail) {
+        this.keyLocks.delete(key);
+      }
     }
-    if (entry) {
-      return this.backend.uploadRevision(entry.uid, source, metadata, modificationTime);
-    }
-    return this.backend.uploadFile(parent.uid, name, source, metadata, modificationTime);
   }
 
   async removeObject(bucketName: string, key: string): Promise<void> {
@@ -333,10 +354,30 @@ export class S3Storage {
         }
         parent = child;
       } else {
-        parent = await this.backend.createFolder(parent.uid, segment);
+        parent = await this.createFolderIfMissing(parent, segment);
       }
     }
     return parent;
+  }
+
+  /** Creates a folder, tolerating another request creating it concurrently. */
+  private async createFolderIfMissing(parent: DriveEntry, name: string): Promise<DriveEntry> {
+    return this.withKeyLock(`folder:${parent.uid}/${name}`, async () => {
+      const existing = await this.backend.getChild(parent.uid, name);
+      if (existing?.type === 'folder') {
+        return existing;
+      }
+      try {
+        return await this.backend.createFolder(parent.uid, name);
+      } catch (error) {
+        // An external writer may have created it meanwhile.
+        const raced = await this.backend.getChild(parent.uid, name);
+        if (raced?.type === 'folder') {
+          return raced;
+        }
+        throw error;
+      }
+    });
   }
 
   private async findFolder(bucket: DriveEntry, key: string): Promise<DriveEntry | undefined> {
@@ -370,7 +411,7 @@ export class S3Storage {
         }
         parent = child;
       } else if (create) {
-        parent = await this.backend.createFolder(parent.uid, segment);
+        parent = await this.createFolderIfMissing(parent, segment);
       } else {
         return { parent, name: segments.at(-1) ?? '' };
       }

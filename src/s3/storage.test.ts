@@ -68,6 +68,29 @@ describe('S3Storage objects', () => {
     expect(second.size).toBe(3);
   });
 
+  test('serializes concurrent uploads of the same key', async () => {
+    await storage.createBucket('alpha');
+    const [first, second] = await Promise.all([
+      storage.putObject('alpha', 'same.txt', source('one'), {}),
+      storage.putObject('alpha', 'same.txt', source('two'), {}),
+    ]);
+
+    expect(second.uid).toBe(first.uid);
+    expect((await storage.findObject('alpha', 'same.txt'))?.size).toBe(3);
+  });
+
+  test('creates a shared folder once for concurrent uploads', async () => {
+    await storage.createBucket('alpha');
+    const uploaded = await Promise.all([
+      storage.putObject('alpha', 'shared/a.txt', source('a'), {}),
+      storage.putObject('alpha', 'shared/b.txt', source('b'), {}),
+    ]);
+
+    expect(uploaded.map((entry) => entry.name).sort()).toEqual(['a.txt', 'b.txt']);
+    expect(await storage.findObject('alpha', 'shared/a.txt')).toBeDefined();
+    expect(await storage.findObject('alpha', 'shared/b.txt')).toBeDefined();
+  });
+
   test('rejects a key that collides with a folder', async () => {
     await storage.createBucket('alpha');
     await storage.putObject('alpha', 'dir/file.txt', source('x'), {});

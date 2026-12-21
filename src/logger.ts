@@ -38,7 +38,20 @@ export class ConsoleLogger implements Logger {
     }
     const line = `[${this.name}] ${level.toUpperCase()} ${message}`;
     const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
-    write(line, ...args);
+    write(line, ...args.map((arg) => this.formatArg(arg)));
+  }
+
+  /**
+   * Keeps error output readable: one-line summaries by default, full stacks
+   * only in debug mode.
+   */
+  private formatArg(arg: unknown): unknown {
+    if (!(arg instanceof Error)) {
+      return arg;
+    }
+    const code = (arg as { code?: unknown }).code;
+    const summary = `${arg.name}: ${arg.message}${code === undefined ? '' : ` (code ${String(code)})`}`;
+    return this.level === 'debug' && arg.stack ? `${summary}\n${arg.stack}` : summary;
   }
 }
 
