@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!helm", "!.wayfinder", "!src/vendor", "!CHANGELOG.md"]
+    "includes": ["**", "!helm", "!.wayfinder", "!.serena", "!src/vendor", "!CHANGELOG.md"]
   },
   "formatter": {
     "enabled": true,
