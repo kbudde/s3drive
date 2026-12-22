@@ -10,6 +10,8 @@ export type StagedBody = {
   sha256: string;
   md5: string;
   sha1: string;
+  /** aws-chunked trailing headers, e.g. checksums sent by newer SDKs. */
+  trailers?: Record<string, string>;
 };
 
 /**
@@ -23,6 +25,27 @@ export async function stageBody(
   directory: string,
   options: { awsChunked?: boolean } = {},
 ): Promise<StagedBody> {
+  const trailers: Record<string, string> = {};
+  const source =
+    options.awsChunked && body
+      ? body.pipeThrough(
+          createAwsChunkedDecoder({
+            onTrailer: (name, value) => {
+              trailers[name] = value;
+            },
+          }),
+        )
+      : body;
+
+  const staged = await stageStream(source, directory);
+  return Object.keys(trailers).length > 0 ? { ...staged, trailers } : staged;
+}
+
+/** Stages an arbitrary byte stream, e.g. a copied source object. */
+export async function stageStream(
+  body: ReadableStream<Uint8Array> | null | undefined,
+  directory: string,
+): Promise<StagedBody> {
   await mkdir(directory, { recursive: true });
   const filePath = path.join(directory, `${crypto.randomUUID()}.body`);
   const writer = Bun.file(filePath).writer();
@@ -32,8 +55,7 @@ export async function stageBody(
   const sha1 = createHash('sha1');
   let size = 0;
 
-  const source = options.awsChunked && body ? body.pipeThrough(createAwsChunkedDecoder()) : body;
-  const reader = source?.getReader();
+  const reader = body?.getReader();
 
   try {
     if (reader) {

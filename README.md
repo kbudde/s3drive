@@ -9,8 +9,9 @@ root, so two deployments with different roots are isolated from each other.
 > [!WARNING]
 > Early development. Core S3 operations (bucket lifecycle, object CRUD, range
 > reads, listing, copy and multipart upload) are implemented and tested against
-> Proton Drive. Advanced S3 features are not supported; the remaining work is
-> tracked in the [wayfinder map](.wayfinder/map-s3drive.md).
+> Proton Drive. Advanced S3 features are not supported; see
+> [Supported S3 API](#supported-s3-api). The remaining design work is tracked in
+> the [wayfinder map](.wayfinder/map-s3drive.md).
 
 ## Design
 
@@ -22,6 +23,59 @@ root, so two deployments with different roots are isolated from each other.
   because Proton rotates refresh tokens.
 - **Deployment**: Kubernetes, single replica, one PVC for session and caches,
   installed with the Helm chart in [`helm/s3drive`](helm/s3drive).
+
+## Supported S3 API
+
+Path-style addressing only (`http://host:8080/bucket/key`), one S3 keypair, one
+Proton account per deployment.
+
+**Buckets**
+
+| Operation                                                   | Notes                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `ListBuckets`, `CreateBucket`, `HeadBucket`, `DeleteBucket` | Buckets are folders under the Drive root; delete requires an empty bucket |
+| `GetBucketLocation`                                         | Returns the configured region                                             |
+| `GetBucketVersioning`                                       | Always reports an unversioned bucket                                      |
+| `GetBucketAcl`                                              | Owner with `FULL_CONTROL`; there is a single identity                     |
+| `ListObjects` (v1), `ListObjectsV2`                         | Prefix, delimiter, marker/continuation token, `max-keys`                  |
+| `ListMultipartUploads`                                      | Prefix and key/upload-id markers                                          |
+| `DeleteObjects`                                             | Multi-object delete                                                       |
+
+**Objects**
+
+| Operation                                              | Notes                                                                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PutObject`, `GetObject`, `HeadObject`, `DeleteObject` | GET/HEAD support `Range`                                                                                                                                            |
+| `CopyObject`                                           | `x-amz-metadata-directive: COPY` (default) or `REPLACE`                                                                                                             |
+| `GetObject` / `HeadObject` conditions                  | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`                                                                                             |
+| Checksums                                              | Request `x-amz-checksum-crc32/crc32c/sha1/sha256` and `Content-MD5` are validated; full-object GET/HEAD return stored checksums when `x-amz-checksum-mode: ENABLED` |
+
+**Multipart uploads**
+
+`CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `ListParts`,
+`CompleteMultipartUpload`, `AbortMultipartUpload`.
+
+**Authentication**
+
+AWS Signature V4 with the `Authorization` header or presigned query
+parameters, including `aws-chunked` streaming payloads and their trailers.
+Chunk signatures are not re-verified individually; the outer signature
+authenticates the request.
+
+**Not supported**
+
+- Bucket versioning (`PUT ?versioning` returns `NotImplemented`; no object
+  version IDs, delete markers or `ListObjectVersions`).
+- ACL and policy changes (`PUT ?acl` returns `NotImplemented`), bucket policies,
+  Object Lock, retention and legal hold.
+- Lifecycle rules, notifications, replication, website hosting, CORS, logging,
+  tagging and SSE-C/SSE-KMS encryption.
+- `SelectObjectContent`, `POST Object` (browser form uploads) and virtual-hosted
+  style addressing.
+- Multiple S3 keypairs, multiple Proton accounts and multi-tenant deployments.
+- Multipart checksum responses; checksums are stored for single-part uploads.
+- Automatic cleanup of abandoned multipart uploads (use
+  `AbortMultipartUpload`).
 
 ## Quickstart
 

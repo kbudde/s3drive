@@ -2,25 +2,30 @@ import path from 'node:path';
 
 import { XMLParser } from 'fast-xml-parser';
 
-import type { DriveBackend } from '../drive/backend';
+import type { DriveBackend, DriveEntry, S3Checksums } from '../drive/backend';
 import type { Metrics } from '../metrics';
+import { checksumsToStore, computeChecksum, contentMd5, md5Base64, requestedChecksums } from './checksum';
 import { S3Error } from './errors';
 import { applyObjectHeaders, etagOf, metadataFromHeaders } from './metadata';
 import { MultipartStore } from './multipart';
 import { contentRange, isSatisfiable, parseRange } from './range';
 import { type S3Credentials, verifyS3Signature } from './sigv4';
-import { fileStream, removeStagedBody, type StagedBody, stageBody } from './staging';
+import { fileStream, removeStagedBody, type StagedBody, stageBody, stageStream } from './staging';
 import { type DeleteMode, S3Storage } from './storage';
 import {
+  accessControlPolicyXml,
   completeMultipartXml,
   copyObjectResultXml,
+  copyPartResultXml,
   deleteResultXml,
   errorXml,
   initiateMultipartXml,
   listBucketsXml,
+  listMultipartUploadsXml,
   listObjectsV1Xml,
   listObjectsV2Xml,
   listPartsXml,
+  versioningConfigurationXml,
 } from './xml';
 
 export type S3ServiceOptions = {
@@ -168,6 +173,9 @@ export class S3Service {
 
     if (!target.key) {
       if (method === 'PUT') {
+        if (url.searchParams.has('versioning') || url.searchParams.has('acl')) {
+          throw S3Error.notImplemented('Bucket configuration changes are not supported');
+        }
         return this.createBucket(context);
       }
       if (method === 'HEAD') {
@@ -180,6 +188,15 @@ export class S3Service {
         if (url.searchParams.has('location')) {
           return this.getBucketLocation(context);
         }
+        if (url.searchParams.has('versioning')) {
+          return this.getBucketVersioning(context);
+        }
+        if (url.searchParams.has('acl')) {
+          return this.getBucketAcl(context);
+        }
+        if (url.searchParams.has('uploads')) {
+          return this.listMultipartUploads(context);
+        }
         return this.listObjects(context, url.searchParams.get('list-type') === '2');
       }
       if (method === 'POST' && url.searchParams.has('delete')) {
@@ -189,11 +206,11 @@ export class S3Service {
     }
 
     if (method === 'PUT') {
+      if (url.searchParams.has('partNumber') && url.searchParams.has('uploadId')) {
+        return request.headers.has('x-amz-copy-source') ? this.uploadPartCopy(context) : this.uploadPart(context);
+      }
       if (request.headers.has('x-amz-copy-source')) {
         return this.copyObject(context);
-      }
-      if (url.searchParams.has('partNumber') && url.searchParams.has('uploadId')) {
-        return this.uploadPart(context);
       }
       return this.putObject(context);
     }
@@ -265,6 +282,18 @@ export class S3Service {
         ? '<?xml version="1.0" encoding="UTF-8"?>\n<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>'
         : `<?xml version="1.0" encoding="UTF-8"?>\n<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${this.region}</LocationConstraint>`;
     return this.xmlResponse(context, 200, body);
+  }
+
+  private async getBucketVersioning(context: Context): Promise<Response> {
+    const bucket = requireBucketName(context.target);
+    await this.storage.headBucket(bucket);
+    return this.xmlResponse(context, 200, versioningConfigurationXml());
+  }
+
+  private async getBucketAcl(context: Context): Promise<Response> {
+    const bucket = requireBucketName(context.target);
+    await this.storage.headBucket(bucket);
+    return this.xmlResponse(context, 200, accessControlPolicyXml(this.ownerId));
   }
 
   private async listObjects(context: Context, v2: boolean): Promise<Response> {
@@ -356,7 +385,12 @@ export class S3Service {
     const bucket = requireBucketName(context.target);
     const key = requireObjectKey(context.target);
     const staged = requireStaged(context);
-    const metadata = { ...metadataFromHeaders(context.request.headers), etag: staged.md5 };
+    const checksums = await this.verifyChecksums(context, staged);
+    const metadata = {
+      ...metadataFromHeaders(context.request.headers),
+      etag: staged.md5,
+      ...(Object.keys(checksums).length > 0 ? { checksums } : {}),
+    };
 
     const entry = await this.storage.putObject(
       bucket,
@@ -377,9 +411,20 @@ export class S3Service {
       throw S3Error.noSuchKey(key);
     }
 
+    const condition = evaluateConditions(context.request.headers, entry);
+    if (condition === 'not-modified') {
+      return this.notModifiedResponse(context, entry);
+    }
+    if (condition === 'precondition-failed') {
+      throw S3Error.preconditionFailed();
+    }
+
     const range = parseRange(context.request.headers.get('range'), entry.size);
     const headers = new Headers();
-    applyObjectHeaders(headers, entry);
+    // Checksums cover the whole object, so they cannot be returned with a range.
+    applyObjectHeaders(headers, entry, {
+      checksumMode: wantsChecksums(context.request.headers) && !range,
+    });
 
     if (range) {
       if (!isSatisfiable(range, entry.size)) {
@@ -402,8 +447,15 @@ export class S3Service {
     if (entry?.type !== 'file') {
       return this.headMissing(context);
     }
+    const condition = evaluateConditions(context.request.headers, entry);
+    if (condition === 'not-modified') {
+      return this.notModifiedResponse(context, entry);
+    }
+    if (condition === 'precondition-failed') {
+      throw S3Error.preconditionFailed();
+    }
     const headers = new Headers();
-    applyObjectHeaders(headers, entry);
+    applyObjectHeaders(headers, entry, { checksumMode: wantsChecksums(context.request.headers) });
     this.addCommonHeaders(headers, context);
     return new Response(null, { status: 200, headers });
   }
@@ -419,8 +471,15 @@ export class S3Service {
     const destinationBucket = requireBucketName(context.target);
     const destinationKey = requireObjectKey(context.target);
     const source = parseCopySource(context.request.headers.get('x-amz-copy-source') ?? '');
+    const directive = (context.request.headers.get('x-amz-metadata-directive') ?? 'COPY').toUpperCase();
+    if (directive !== 'COPY' && directive !== 'REPLACE') {
+      throw S3Error.invalidArgument(`Invalid x-amz-metadata-directive: ${directive}`);
+    }
 
-    const entry = await this.storage.copyObject(source.bucket, source.key, destinationBucket, destinationKey);
+    const entry = await this.storage.copyObject(source.bucket, source.key, destinationBucket, destinationKey, {
+      ...(directive === 'REPLACE' ? { metadata: metadataFromHeaders(context.request.headers) } : {}),
+      modificationTime: this.now(),
+    });
     return this.xmlResponse(context, 200, copyObjectResultXml(entry.modificationTime, etagOf(entry)));
   }
 
@@ -442,9 +501,45 @@ export class S3Service {
     const uploadId = context.url.searchParams.get('uploadId') ?? '';
     const partNumber = Number(context.url.searchParams.get('partNumber'));
     const staged = requireStaged(context);
+    await this.verifyChecksums(context, staged);
 
     const part = await this.multipart.putPart(uploadId, partNumber, staged);
     return this.emptyResponse(context, 200, { ETag: `"${part.etag}"` });
+  }
+
+  private async uploadPartCopy(context: Context): Promise<Response> {
+    requireBucketName(context.target);
+    requireObjectKey(context.target);
+    const uploadId = context.url.searchParams.get('uploadId') ?? '';
+    const partNumber = Number(context.url.searchParams.get('partNumber'));
+    const source = parseCopySource(context.request.headers.get('x-amz-copy-source') ?? '');
+
+    const entry = await this.storage.findObject(source.bucket, source.key);
+    if (entry?.type !== 'file') {
+      throw S3Error.noSuchKey(source.key);
+    }
+
+    const rangeHeader = context.request.headers.get('x-amz-copy-source-range');
+    let range: { start: number; end: number } | undefined;
+    if (rangeHeader) {
+      const parsed = parseRange(rangeHeader, entry.size);
+      if (!parsed) {
+        throw S3Error.invalidArgument('Malformed x-amz-copy-source-range');
+      }
+      if (!isSatisfiable(parsed, entry.size)) {
+        throw S3Error.invalidRange();
+      }
+      range = { start: parsed.start, end: parsed.end ?? entry.size - 1 };
+    }
+
+    const stream = await this.backend.downloadFile(entry.uid, range);
+    const staged = await stageStream(stream, this.stagingDir);
+    try {
+      const part = await this.multipart.putPart(uploadId, partNumber, staged);
+      return this.xmlResponse(context, 200, copyPartResultXml(new Date(), part.etag));
+    } finally {
+      await removeStagedBody(staged);
+    }
   }
 
   private async completeMultipart(context: Context): Promise<Response> {
@@ -508,7 +603,71 @@ export class S3Service {
     );
   }
 
+  private async listMultipartUploads(context: Context): Promise<Response> {
+    const bucket = requireBucketName(context.target);
+    await this.storage.requireBucket(bucket);
+    const params = context.url.searchParams;
+    const prefix = params.get('prefix') ?? '';
+    const keyMarker = params.get('key-marker') ?? '';
+    const uploadIdMarker = params.get('upload-id-marker') ?? '';
+    const requested = Number(params.get('max-uploads') ?? 1000);
+    const maxUploads = Number.isFinite(requested) ? Math.min(1000, Math.max(0, Math.trunc(requested))) : 1000;
+
+    const remaining = (await this.multipart.list(bucket))
+      .filter((upload) => upload.key.startsWith(prefix))
+      .filter((upload) => upload.key > keyMarker || (upload.key === keyMarker && upload.uploadId > uploadIdMarker));
+    const page = remaining.slice(0, maxUploads);
+    const isTruncated = remaining.length > maxUploads;
+    const last = page.at(-1);
+
+    return this.xmlResponse(
+      context,
+      200,
+      listMultipartUploadsXml({
+        bucket,
+        prefix,
+        keyMarker,
+        uploadIdMarker,
+        ...(isTruncated && last ? { nextKeyMarker: last.key, nextUploadIdMarker: last.uploadId } : {}),
+        maxUploads,
+        isTruncated,
+        uploads: page.map((upload) => ({
+          uploadId: upload.uploadId,
+          key: upload.key,
+          initiated: upload.createdAt,
+        })),
+        commonPrefixes: [],
+      }),
+    );
+  }
+
   // ----------------------------------------------------------------- helpers
+
+  /** Validates checksums and Content-MD5 against the staged body; returns the checksums to store. */
+  private async verifyChecksums(context: Context, staged: StagedBody): Promise<S3Checksums> {
+    const md5 = contentMd5(context.request.headers);
+    if (md5 !== undefined && md5.trim() !== md5Base64(staged.md5)) {
+      throw S3Error.badDigest('The Content-MD5 you specified did not match what we received.');
+    }
+
+    const requested = requestedChecksums(context.request.headers, staged.trailers);
+    for (const { algorithm, value } of requested) {
+      const actual = await computeChecksum(algorithm, staged);
+      if (actual !== value) {
+        throw S3Error.badDigest(`The ${algorithm.toUpperCase()} you specified did not match the calculated checksum.`);
+      }
+    }
+    return checksumsToStore(staged, requested);
+  }
+
+  private notModifiedResponse(context: Context, entry: DriveEntry): Response {
+    const headers = new Headers({
+      ETag: `"${etagOf(entry)}"`,
+      'Last-Modified': entry.modificationTime.toUTCString(),
+    });
+    this.addCommonHeaders(headers, context);
+    return new Response(null, { status: 304, headers });
+  }
 
   private async backendDownload(
     uid: string,
@@ -603,6 +762,59 @@ function validateBucketName(name: string): void {
   }
 }
 
+type ConditionOutcome = 'not-modified' | 'precondition-failed';
+
+/**
+ * RFC 7232 evaluation order: If-Match, If-Unmodified-Since, If-None-Match,
+ * If-Modified-Since. Dates are compared at HTTP-date (second) precision.
+ */
+function evaluateConditions(headers: Headers, entry: DriveEntry): ConditionOutcome | undefined {
+  const etag = `"${etagOf(entry)}"`;
+  const lastModified = Math.floor(entry.modificationTime.getTime() / 1000) * 1000;
+
+  const ifMatch = headers.get('if-match');
+  if (ifMatch !== null && !etagMatches(ifMatch, etag)) {
+    return 'precondition-failed';
+  }
+  if (ifMatch === null) {
+    const since = httpDate(headers.get('if-unmodified-since'));
+    if (since !== undefined && lastModified > since) {
+      return 'precondition-failed';
+    }
+  }
+
+  const ifNoneMatch = headers.get('if-none-match');
+  if (ifNoneMatch !== null && etagMatches(ifNoneMatch, etag)) {
+    return 'not-modified';
+  }
+  if (ifNoneMatch === null) {
+    const since = httpDate(headers.get('if-modified-since'));
+    if (since !== undefined && lastModified <= since) {
+      return 'not-modified';
+    }
+  }
+  return undefined;
+}
+
+function etagMatches(header: string, etag: string): boolean {
+  return header.split(',').some((part) => {
+    const value = part.trim();
+    return value === '*' || value.replace(/^W\//, '') === etag;
+  });
+}
+
+function httpDate(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function wantsChecksums(headers: Headers): boolean {
+  return (headers.get('x-amz-checksum-mode') ?? '').toUpperCase() === 'ENABLED';
+}
+
 function parseCopySource(value: string): { bucket: string; key: string } {
   if (!value) {
     throw S3Error.invalidArgument('Missing x-amz-copy-source');
@@ -640,19 +852,28 @@ function operationFor({ request, url, target }: Context): string {
     return method === 'GET' ? 'ListBuckets' : 'Unknown';
   }
   if (!target.key) {
-    if (method === 'PUT') return 'CreateBucket';
+    if (method === 'PUT') {
+      if (params.has('versioning')) return 'PutBucketVersioning';
+      if (params.has('acl')) return 'PutBucketAcl';
+      return 'CreateBucket';
+    }
     if (method === 'HEAD') return 'HeadBucket';
     if (method === 'DELETE') return 'DeleteBucket';
     if (method === 'GET') {
       if (params.has('location')) return 'GetBucketLocation';
+      if (params.has('versioning')) return 'GetBucketVersioning';
+      if (params.has('acl')) return 'GetBucketAcl';
+      if (params.has('uploads')) return 'ListMultipartUploads';
       return params.get('list-type') === '2' ? 'ListObjectsV2' : 'ListObjects';
     }
     if (method === 'POST' && params.has('delete')) return 'DeleteObjects';
     return 'Unknown';
   }
   if (method === 'PUT') {
+    if (params.has('partNumber') && params.has('uploadId')) {
+      return request.headers.has('x-amz-copy-source') ? 'UploadPartCopy' : 'UploadPart';
+    }
     if (request.headers.has('x-amz-copy-source')) return 'CopyObject';
-    if (params.has('partNumber') && params.has('uploadId')) return 'UploadPart';
     return 'PutObject';
   }
   if (method === 'GET') {

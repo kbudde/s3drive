@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -128,6 +129,21 @@ describe('S3Service buckets', () => {
     expect(response.status).toBe(400);
     expect(await errorCode(response)).toBe('InvalidBucketName');
   });
+
+  test('answers bucket configuration probes', async () => {
+    await service.handle(signedRequest('PUT', '/demo'));
+
+    const versioning = await service.handle(signedRequest('GET', '/demo?versioning'));
+    expect(versioning.status).toBe(200);
+    expect(await versioning.text()).toContain('<VersioningConfiguration');
+
+    const acl = await service.handle(signedRequest('GET', '/demo?acl'));
+    expect(acl.status).toBe(200);
+    expect(await acl.text()).toContain('<Permission>FULL_CONTROL</Permission>');
+
+    const missing = await service.handle(signedRequest('GET', '/missing?versioning'));
+    expect(missing.status).toBe(404);
+  });
 });
 
 describe('S3Service objects', () => {
@@ -227,6 +243,146 @@ describe('S3Service objects', () => {
 
     const get = await service.handle(signedRequest('GET', '/demo/big.bin'));
     expect(await get.text()).toBe('hello world');
+  });
+
+  test('lists in-progress multipart uploads', async () => {
+    const initiated = await service.handle(signedRequest('POST', '/demo/multi.bin?uploads'));
+    const uploadId = /<UploadId>([^<]+)<\/UploadId>/.exec(await initiated.text())?.[1] ?? '';
+
+    const listed = await service.handle(signedRequest('GET', '/demo?uploads'));
+    const text = await listed.text();
+    expect(text).toContain('<Key>multi.bin</Key>');
+    expect(text).toContain(`<UploadId>${uploadId}</UploadId>`);
+
+    await service.handle(signedRequest('DELETE', `/demo/multi.bin?uploadId=${uploadId}`));
+    const after = await service.handle(signedRequest('GET', '/demo?uploads'));
+    expect(await after.text()).not.toContain(uploadId);
+  });
+
+  test('uploads a part by copying a source range', async () => {
+    await service.handle(signedRequest('PUT', '/demo/source.bin', { body: '0123456789' }));
+    const initiated = await service.handle(signedRequest('POST', '/demo/copied.bin?uploads'));
+    const uploadId = /<UploadId>([^<]+)<\/UploadId>/.exec(await initiated.text())?.[1] ?? '';
+
+    const part = await service.handle(
+      signedRequest('PUT', `/demo/copied.bin?partNumber=1&uploadId=${uploadId}`, {
+        headers: { 'x-amz-copy-source': '/demo/source.bin', 'x-amz-copy-source-range': 'bytes=0-4' },
+      }),
+    );
+    expect(part.status).toBe(200);
+    expect(await part.text()).toContain('<CopyPartResult');
+
+    const completed = await service.handle(
+      signedRequest('POST', `/demo/copied.bin?uploadId=${uploadId}`, {
+        body: '<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>',
+      }),
+    );
+    expect(completed.status).toBe(200);
+
+    const get = await service.handle(signedRequest('GET', '/demo/copied.bin'));
+    expect(await get.text()).toBe('01234');
+  });
+
+  test('honours conditional GET and HEAD', async () => {
+    const put = await service.handle(signedRequest('PUT', '/demo/conditional.txt', { body: 'hello' }));
+    const etag = put.headers.get('etag') ?? '';
+
+    const notModified = await service.handle(
+      signedRequest('GET', '/demo/conditional.txt', { headers: { 'if-none-match': etag } }),
+    );
+    expect(notModified.status).toBe(304);
+    expect(notModified.headers.get('etag')).toBe(etag);
+
+    const wildcard = await service.handle(
+      signedRequest('HEAD', '/demo/conditional.txt', { headers: { 'if-none-match': '*' } }),
+    );
+    expect(wildcard.status).toBe(304);
+
+    const failed = await service.handle(
+      signedRequest('GET', '/demo/conditional.txt', { headers: { 'if-match': '"other"' } }),
+    );
+    expect(failed.status).toBe(412);
+
+    const matched = await service.handle(
+      signedRequest('GET', '/demo/conditional.txt', { headers: { 'if-match': etag } }),
+    );
+    expect(matched.status).toBe(200);
+
+    const modifiedSince = await service.handle(
+      signedRequest('GET', '/demo/conditional.txt', {
+        headers: { 'if-modified-since': new Date(Date.now() + 60_000).toUTCString() },
+      }),
+    );
+    expect(modifiedSince.status).toBe(304);
+  });
+
+  test('validates checksums and returns them in checksum mode', async () => {
+    const body = 'checksum me';
+    const sha256 = createHash('sha256').update(body).digest('base64');
+
+    const put = await service.handle(
+      signedRequest('PUT', '/demo/sum.txt', { body, headers: { 'x-amz-checksum-sha256': sha256 } }),
+    );
+    expect(put.status).toBe(200);
+
+    const withChecksum = await service.handle(
+      signedRequest('GET', '/demo/sum.txt', { headers: { 'x-amz-checksum-mode': 'ENABLED' } }),
+    );
+    expect(withChecksum.headers.get('x-amz-checksum-sha256')).toBe(sha256);
+
+    const plain = await service.handle(signedRequest('GET', '/demo/sum.txt'));
+    expect(plain.headers.get('x-amz-checksum-sha256')).toBeNull();
+
+    const ranged = await service.handle(
+      signedRequest('GET', '/demo/sum.txt', {
+        headers: { 'x-amz-checksum-mode': 'ENABLED', range: 'bytes=0-3' },
+      }),
+    );
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get('x-amz-checksum-sha256')).toBeNull();
+
+    const badChecksum = await service.handle(
+      signedRequest('PUT', '/demo/bad-checksum.txt', { body, headers: { 'x-amz-checksum-sha256': 'AAAA' } }),
+    );
+    expect(badChecksum.status).toBe(400);
+    expect(await errorCode(badChecksum)).toBe('BadDigest');
+
+    const md5 = createHash('md5').update(body).digest('base64');
+    const goodMd5 = await service.handle(
+      signedRequest('PUT', '/demo/md5.txt', { body, headers: { 'content-md5': md5 } }),
+    );
+    expect(goodMd5.status).toBe(200);
+
+    const badMd5 = await service.handle(
+      signedRequest('PUT', '/demo/bad-md5.txt', { body, headers: { 'content-md5': 'AAAA' } }),
+    );
+    expect(badMd5.status).toBe(400);
+  });
+
+  test('replaces metadata when copying', async () => {
+    await service.handle(
+      signedRequest('PUT', '/demo/orig.txt', {
+        body: 'meta',
+        headers: { 'content-type': 'text/plain', 'x-amz-meta-color': 'red' },
+      }),
+    );
+
+    const copy = await service.handle(
+      signedRequest('PUT', '/demo/replaced.txt', {
+        headers: {
+          'x-amz-copy-source': '/demo/orig.txt',
+          'x-amz-metadata-directive': 'REPLACE',
+          'content-type': 'application/json',
+          'x-amz-meta-color': 'blue',
+        },
+      }),
+    );
+    expect(copy.status).toBe(200);
+
+    const get = await service.handle(signedRequest('GET', '/demo/replaced.txt'));
+    expect(await get.text()).toBe('meta');
+    expect(get.headers.get('content-type')).toBe('application/json');
+    expect(get.headers.get('x-amz-meta-color')).toBe('blue');
   });
 });
 

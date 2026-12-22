@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 
-import { createAwsChunkedDecoder } from './aws-chunked';
+import { type AwsChunkedOptions, createAwsChunkedDecoder } from './aws-chunked';
 
 const decoder = new TextDecoder();
 
-async function decode(input: Uint8Array, chunkSizes: number[] = []): Promise<string> {
+async function decode(input: Uint8Array, chunkSizes: number[] = [], options: AwsChunkedOptions = {}): Promise<string> {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       if (chunkSizes.length === 0) {
@@ -20,7 +20,7 @@ async function decode(input: Uint8Array, chunkSizes: number[] = []): Promise<str
     },
   });
 
-  const reader = stream.pipeThrough(createAwsChunkedDecoder()).getReader();
+  const reader = stream.pipeThrough(createAwsChunkedDecoder(options)).getReader();
   const output: Uint8Array[] = [];
   for (;;) {
     const { value, done } = await reader.read();
@@ -56,6 +56,19 @@ describe('createAwsChunkedDecoder', () => {
   test('decodes unsigned chunks with trailers', async () => {
     const input = encode('6\r\nhello \r\n6\r\nworld!\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n');
     expect(await decode(input)).toBe('hello world!');
+  });
+
+  test('reports trailers to the caller', async () => {
+    const trailers: Record<string, string> = {};
+    const input = encode('5\r\nhello\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\nx-amz-checksum-sha256:BBBB\r\n\r\n');
+    expect(
+      await decode(input, [], {
+        onTrailer: (name, value) => {
+          trailers[name] = value;
+        },
+      }),
+    ).toBe('hello');
+    expect(trailers).toEqual({ 'x-amz-checksum-crc32': 'AAAAAA==', 'x-amz-checksum-sha256': 'BBBB' });
   });
 
   test('handles arbitrary network chunking', async () => {

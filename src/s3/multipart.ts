@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { S3Metadata } from '../drive/backend';
@@ -17,6 +17,13 @@ export type PartInfo = {
   etag: string;
   size: number;
   lastModified: Date;
+};
+
+export type UploadInfo = {
+  uploadId: string;
+  bucket: string;
+  key: string;
+  createdAt: Date;
 };
 
 type StoredPart = {
@@ -81,6 +88,33 @@ export class MultipartStore {
       await this.writeParts(uploadId, parts);
       return { partNumber, etag: staged.md5, size: staged.size, lastModified };
     });
+  }
+
+  /** In-progress uploads of a bucket, sorted by key then upload id. */
+  async list(bucket: string): Promise<UploadInfo[]> {
+    const entries = await readdir(this.directory, { withFileTypes: true }).catch(() => []);
+    const uploads: UploadInfo[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      try {
+        const meta = await this.getMeta(entry.name);
+        if (meta.bucket === bucket) {
+          uploads.push({
+            uploadId: entry.name,
+            bucket: meta.bucket,
+            key: meta.key,
+            createdAt: new Date(meta.createdAt),
+          });
+        }
+      } catch {
+        // A concurrently aborted upload may disappear while listing.
+      }
+    }
+    return uploads.sort((a, b) =>
+      a.key === b.key ? a.uploadId.localeCompare(b.uploadId) : a.key.localeCompare(b.key),
+    );
   }
 
   async listParts(uploadId: string): Promise<PartInfo[]> {

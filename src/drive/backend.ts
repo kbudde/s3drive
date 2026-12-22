@@ -4,9 +4,18 @@ import type { AppConfig } from '../config';
 
 export type EntryType = 'file' | 'folder';
 
+/** Checksums persisted with an object and returned in checksum mode. */
+export type S3Checksums = {
+  crc32?: string;
+  crc32c?: string;
+  sha1?: string;
+  sha256?: string;
+};
+
 /** S3 metadata persisted in the revision's encrypted additional metadata. */
 export type S3Metadata = {
   etag?: string;
+  checksums?: S3Checksums;
   contentType?: string;
   contentEncoding?: string;
   contentDisposition?: string;

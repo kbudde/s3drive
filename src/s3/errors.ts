@@ -75,6 +75,14 @@ export class S3Error extends Error {
     return new S3Error('InvalidRange', 416, 'The requested range is not satisfiable');
   }
 
+  static badDigest(message: string): S3Error {
+    return new S3Error('BadDigest', 400, message);
+  }
+
+  static preconditionFailed(message = 'At least one of the preconditions you specified did not hold'): S3Error {
+    return new S3Error('PreconditionFailed', 412, message);
+  }
+
   static internalError(message = 'We encountered an internal error. Please try again.'): S3Error {
     return new S3Error('InternalError', 500, message);
   }

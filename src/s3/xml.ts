@@ -114,6 +114,66 @@ export function copyObjectResultXml(lastModified: Date, etag: string): string {
   );
 }
 
+export function copyPartResultXml(lastModified: Date, etag: string): string {
+  return xmlDocument(
+    `<CopyPartResult xmlns="${S3_NAMESPACE}">${xmlElement('LastModified', isoDate(lastModified))}${xmlElement('ETag', `"${etag}"`)}</CopyPartResult>`,
+  );
+}
+
+/** An unversioned bucket: the empty element means versioning was never enabled. */
+export function versioningConfigurationXml(): string {
+  return xmlDocument(`<VersioningConfiguration xmlns="${S3_NAMESPACE}"></VersioningConfiguration>`);
+}
+
+export function accessControlPolicyXml(ownerId: string): string {
+  return xmlDocument(
+    `<AccessControlPolicy xmlns="${S3_NAMESPACE}"><Owner>${xmlElement('ID', ownerId)}${xmlElement('DisplayName', ownerId)}</Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">${xmlElement('ID', ownerId)}${xmlElement('DisplayName', ownerId)}</Grantee>${xmlElement('Permission', 'FULL_CONTROL')}</Grant></AccessControlList></AccessControlPolicy>`,
+  );
+}
+
+export type UploadSummary = {
+  uploadId: string;
+  key: string;
+  initiated: Date;
+};
+
+export type ListMultipartUploadsResult = {
+  bucket: string;
+  prefix: string;
+  keyMarker: string;
+  uploadIdMarker: string;
+  nextKeyMarker?: string;
+  nextUploadIdMarker?: string;
+  maxUploads: number;
+  isTruncated: boolean;
+  uploads: UploadSummary[];
+  commonPrefixes: string[];
+};
+
+export function listMultipartUploadsXml(result: ListMultipartUploadsResult): string {
+  const uploads = result.uploads
+    .map(
+      (upload) =>
+        `<Upload>${xmlElement('Key', upload.key)}${xmlElement('UploadId', upload.uploadId)}${xmlElement('Initiated', isoDate(upload.initiated))}${xmlElement('StorageClass', 'STANDARD')}</Upload>`,
+    )
+    .join('');
+
+  const body = [
+    xmlElement('Bucket', result.bucket),
+    xmlElement('KeyMarker', result.keyMarker),
+    xmlElement('UploadIdMarker', result.uploadIdMarker),
+    xmlElement('NextKeyMarker', result.nextKeyMarker),
+    xmlElement('NextUploadIdMarker', result.nextUploadIdMarker),
+    xmlElement('Prefix', result.prefix),
+    xmlElement('MaxUploads', result.maxUploads),
+    xmlElement('IsTruncated', result.isTruncated ? 'true' : 'false'),
+    uploads,
+    commonPrefixesXml(result.commonPrefixes),
+  ].join('');
+
+  return xmlDocument(`<ListMultipartUploadsResult xmlns="${S3_NAMESPACE}">${body}</ListMultipartUploadsResult>`);
+}
+
 export function initiateMultipartXml(bucket: string, key: string, uploadId: string): string {
   return xmlDocument(
     `<InitiateMultipartUploadResult xmlns="${S3_NAMESPACE}">${xmlElement('Bucket', bucket)}${xmlElement('Key', key)}${xmlElement('UploadId', uploadId)}</InitiateMultipartUploadResult>`,

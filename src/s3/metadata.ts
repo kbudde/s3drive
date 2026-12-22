@@ -32,12 +32,24 @@ export function etagOf(entry: DriveEntry): string {
   return entry.metadata.etag ?? entry.uid;
 }
 
-export function applyObjectHeaders(headers: Headers, entry: DriveEntry): void {
+export function applyObjectHeaders(
+  headers: Headers,
+  entry: DriveEntry,
+  options: { checksumMode?: boolean } = {},
+): void {
   headers.set('Content-Type', entry.metadata.contentType ?? entry.mediaType ?? 'application/octet-stream');
   headers.set('Content-Length', String(entry.size));
   headers.set('Last-Modified', entry.modificationTime.toUTCString());
   headers.set('ETag', `"${etagOf(entry)}"`);
   headers.set('Accept-Ranges', 'bytes');
+
+  if (options.checksumMode) {
+    for (const [algorithm, value] of Object.entries(entry.metadata.checksums ?? {})) {
+      if (value) {
+        headers.set(`x-amz-checksum-${algorithm}`, value);
+      }
+    }
+  }
 
   const optionalHeaders: [string, string | undefined][] = [
     ['Content-Encoding', entry.metadata.contentEncoding],

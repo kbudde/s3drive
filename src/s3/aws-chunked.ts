@@ -1,4 +1,10 @@
 const CRLF = new Uint8Array([0x0d, 0x0a]);
+const textDecoder = new TextDecoder();
+
+export type AwsChunkedOptions = {
+  /** Receives trailing headers such as `x-amz-checksum-crc32` after the body. */
+  onTrailer?: (name: string, value: string) => void;
+};
 
 /**
  * Decodes an `aws-chunked` request body (chunk-size;chunk-signature=... framing)
@@ -6,18 +12,36 @@ const CRLF = new Uint8Array([0x0d, 0x0a]);
  *
  * Chunk signatures are not verified here: the outer SigV4 signature already
  * authenticates the request, and the payload hash is checked against the staged
- * body when the client provides a real hash. Trailers (checksums) are ignored.
+ * body when the client provides a real hash.
  */
-export function createAwsChunkedDecoder(): TransformStream<Uint8Array, Uint8Array> {
+export function createAwsChunkedDecoder(options: AwsChunkedOptions = {}): TransformStream<Uint8Array, Uint8Array> {
   let buffer: Uint8Array = new Uint8Array(0);
-  let state: 'header' | 'data' | 'trailer' = 'header';
+  let state: 'header' | 'data' | 'trailer' | 'done' = 'header';
   let remaining = 0;
 
   function process(controller: TransformStreamDefaultController<Uint8Array>): void {
     for (;;) {
-      if (state === 'trailer') {
+      if (state === 'done') {
         buffer = new Uint8Array(0);
         return;
+      }
+
+      if (state === 'trailer') {
+        const lineEnd = indexOfCrlf(buffer);
+        if (lineEnd === -1) {
+          return;
+        }
+        const line = textDecoder.decode(buffer.subarray(0, lineEnd));
+        buffer = buffer.subarray(lineEnd + 2);
+        if (line === '') {
+          state = 'done';
+          return;
+        }
+        const colon = line.indexOf(':');
+        if (colon > 0) {
+          options.onTrailer?.(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+        }
+        continue;
       }
 
       if (state === 'header') {

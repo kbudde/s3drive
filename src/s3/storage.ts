@@ -209,18 +209,22 @@ export class S3Storage {
     }
   }
 
+  /**
+   * Copies an object. With `metadata` the content is re-uploaded with that
+   * metadata (S3's `x-amz-metadata-directive: REPLACE`), keeping the source
+   * ETag; without it Proton's server-side copy keeps the source metadata.
+   */
   async copyObject(
     sourceBucketName: string,
     sourceKey: string,
     destinationBucketName: string,
     destinationKey: string,
+    options: { metadata?: S3Metadata; modificationTime?: Date } = {},
   ): Promise<DriveEntry> {
-    const sourceBucket = await this.requireBucket(sourceBucketName);
     const source = await this.findObject(sourceBucketName, sourceKey);
     if (source?.type !== 'file') {
       throw S3Error.noSuchKey(sourceKey);
     }
-    void sourceBucket;
 
     const destinationBucket = await this.requireBucket(destinationBucketName);
     if (destinationKey.endsWith('/')) {
@@ -233,7 +237,22 @@ export class S3Storage {
     if (entry) {
       await this.deleteEntry(entry);
     }
-    return this.backend.copy(source.uid, parent.uid, name);
+
+    if (!options.metadata) {
+      return this.backend.copy(source.uid, parent.uid, name);
+    }
+
+    const metadata = {
+      ...options.metadata,
+      ...(source.metadata.etag ? { etag: source.metadata.etag } : {}),
+    };
+    return this.backend.uploadFile(
+      parent.uid,
+      name,
+      { stream: await this.backend.downloadFile(source.uid), size: source.size },
+      metadata,
+      options.modificationTime,
+    );
   }
 
   private async deleteEntry(entry: DriveEntry): Promise<void> {
